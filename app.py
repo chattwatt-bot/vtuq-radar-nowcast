@@ -50,8 +50,8 @@ STATIC_RADAR_URLS = {
 LOOP_RADAR_URLS = {
     "1. ภาพ Loop เรดาร์ขอนแก่น": "https://weather.tmd.go.th/kkn240_HQ_Loop_edit2.php",
     "2. ภาพ Loop เรดาร์สุรินทร์": "https://weather.tmd.go.th/srn/srnHQloop.gif",
-    "3. ภาพ Loop เรดาร์นครนายก": "https://weather.tmd.go.th/chn/chnHQloop.gif",
-    "4. ภาพ Loop เรดาร์ชัยนาท": "https://weather.tmd.go.th/kkw/kkwHQLoop.gif",
+    "3. ภาพ Loop เรดาร์นครนายก": "https://weather.tmd.go.th/kkw/kkwHQLoop.gif",
+    "4. ภาพ Loop เรดาร์ชัยนาท": "https://weather.tmd.go.th/chn/chnHQloop.gif",
 }
 
 def offset_km_to_latlon(dx_km, dy_km):
