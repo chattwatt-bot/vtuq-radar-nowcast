@@ -1,7 +1,8 @@
 # app.py: แอปพลิเคชันติดตามและคาดการณ์กลุ่มฝนบริเวณท่าอากาศยานนครราชสีมา (VTUQ)
-# แก้ไข: เพิ่มการแสดงภาพเรดาร์สดบนหน้า App, รองรับการดึงภาพด้วย User-Agent + Browser Fallback และแก้แผนที่ OpenStreetMap
+# อัปเดต: เพิ่มตัวเลือก "1. ภาพนิ่ง (5 สถานี)" และ "2. ภาพ Loop (4 สถานี)" ในโหมดเรียลไทม์ 24 ชั่วโมง
 
 import streamlit as st
+import streamlit.components.v1 as components
 import folium
 from streamlit_folium import st_folium
 import math
@@ -14,7 +15,7 @@ from datetime import datetime, timezone, timedelta
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ==============================================================================
-# 1. ตั้งค่าหน้าจอแอปพลิเคชันและพิกัดอ้างอิง
+# ส่วนที่ 1: ตั้งค่าหน้าจอแอปพลิเคชันและพิกัดอ้างอิง
 # ==============================================================================
 st.set_page_config(
     page_title="VTUQ Rain Cell Nowcast",
@@ -34,6 +35,23 @@ RADAR_COORDS = {
     "สถานีเรดาร์สุรินทร์ (หลัก - 15 นาที)": (14.8878, 103.4936),
     "สถานีเรดาร์ชัยนาท (หลัก - 15 นาที)": (15.1567, 100.1914),
     "สถานีเรดาร์นครนายก (หลัก - 15 นาที)": (14.2056, 101.2131),
+}
+
+# รายการลิงก์ภาพนิ่ง (5 สถานี) ตามที่กำหนด
+STATIC_RADAR_URLS = {
+    "1. ภาพเรดาร์ขอนแก่น": "https://weather.tmd.go.th/kkn/kkn240_HQ_latest.jpg",
+    "2. ภาพเรดาร์สุรินทร์": "https://weather.tmd.go.th/srn/srn240_HQ_latest.jpg",
+    "3. ภาพเรดาร์นครนายก": "https://weather.tmd.go.th/kkw/kkw240_HQ_latest.jpg",
+    "4. ภาพเรดาร์ชัยนาท": "https://weather.tmd.go.th/chn/chn240_HQ_latest.jpg",
+    "5. ภาพเรดาร์พิมาย (กรมฝนหลวง)": "https://weather.tmd.go.th/pmi/pmi240_latest.png",
+}
+
+# รายการลิงก์ภาพ Loop (4 สถานี) ตามที่กำหนด
+LOOP_RADAR_URLS = {
+    "1. ภาพ Loop เรดาร์ขอนแก่น": "https://weather.tmd.go.th/kkn240_HQ_Loop_edit2.php",
+    "2. ภาพ Loop เรดาร์สุรินทร์": "https://weather.tmd.go.th/srn/srnHQloop.gif",
+    "3. ภาพ Loop เรดาร์นครนายก": "https://weather.tmd.go.th/chn/chnHQloop.gif",
+    "4. ภาพ Loop เรดาร์ชัยนาท": "https://weather.tmd.go.th/kkw/kkwHQLoop.gif",
 }
 
 def offset_km_to_latlon(dx_km, dy_km):
@@ -85,10 +103,7 @@ def calculate_vtuq_impact(x_km, y_km, radius_cell_km, speed_kmh, direction_deg, 
         "passage_duration_min": passage_duration_min
     }
 
-# ฟังก์ชันดึงข้อมูลภาพเรดาร์จาก URL (ใช้ GET + User-Agent เพื่อผ่านการตรวจสอบของเซิร์ฟเวอร์)
 def fetch_radar_image_bytes(url):
-    if not url or not url.startswith("http"):
-        return None, "กรุณาระบุลิงก์ที่ขึ้นต้นด้วย http:// หรือ https://"
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
@@ -100,83 +115,116 @@ def fetch_radar_image_bytes(url):
             if "image" in content_type or url.lower().endswith((".png", ".jpg", ".jpeg", ".gif")):
                 return resp.content, "OK"
             else:
-                return None, "ลิงก์ที่ใส่เป็นหน้าเว็บ (HTML) ไม่ใช่ลิงก์ไฟล์ภาพโดยตรง (.png / .jpg / .gif)"
+                return None, "WEBPAGE"
         else:
-            return None, f"เซิร์ฟเวอร์ต้นทางตอบกลับรหัส HTTP {resp.status_code}"
-    except Exception as e:
-        return None, f"ไม่สามารถเชื่อมต่อจากเซิร์ฟเวอร์คลาวด์ได้โดยตรง ({type(e).__name__})"
+            return None, f"HTTP_{resp.status_code}"
+    except Exception:
+        return None, "DIRECT_BROWSER"
 
 # ==============================================================================
-# 2. แถบเมนูควบคุมด้านข้าง (Sidebar)
+# ส่วนที่ 2: แถบเมนูควบคุมด้านข้าง (Sidebar)
 # ==============================================================================
 st.sidebar.title("⚙️ ตั้งค่าระบบเฝ้าระวัง VTUQ")
 
 app_mode = st.sidebar.radio(
     "เลือกโหมดการทำงาน:",
-    ["1. โหมดทดสอบข้อมูลย้อนหลัง / จำลอง (Replay)", "2. โหมดเรียลไทม์ 24 ชั่วโมง (Live 24-Hr)"]
-)
-
-st.sidebar.markdown("---")
-st.sidebar.subheader("📡 แหล่งข้อมูลเรดาร์และระบบสำรอง")
-
-# รายชื่อสถานีหลักของกรมอุตุนิยมวิทยา 4 สถานี (อัปเดตทุก 15 นาที)
-tmd_primary_stations = [
-    "ขอนแก่น (ทิศเหนือ - 15 นาที)",
-    "สุรินทร์ (ทิศตะวันออก - 15 นาที)",
-    "ชัยนาท (ทิศตะวันตก - 15 นาที)",
-    "นครนายก (ทิศตะวันตกเฉียงใต้ - 15 นาที)"
-]
-
-selected_primary = st.sidebar.selectbox(
-    "1) สถานีเรดาร์หลัก (กรมอุตุนิยมวิทยา 15 นาที):",
-    tmd_primary_stations
-)
-
-# สถานีเรดาร์สำรอง (พิมาย 6 นาที)
-backup_stations = [
-    "พิมาย (กรมฝนหลวงฯ - อัปเดตทุก 6 นาที)"
-]
-
-selected_backup = st.sidebar.selectbox(
-    "2) สถานีเรดาร์สำรอง (กรมฝนหลวงฯ 6 นาที):",
-    backup_stations
-)
-
-operation_source = st.sidebar.radio(
-    "สถานะการดึงข้อมูลเรดาร์ปัจจุบัน:",
-    [
-        "ใช้สถานีหลัก: กรมอุตุนิยมวิทยา (15 นาที)",
-        "สลับใช้สถานีสำรอง: เรดาร์ฝนหลวงพิมาย (6 นาที)"
-    ]
+    ["2. โหมดเรียลไทม์ 24 ชั่วโมง (Live 24-Hr)", "1. โหมดทดสอบข้อมูลย้อนหลัง / จำลอง (Replay)"]
 )
 
 show_radar_markers = st.sidebar.checkbox("แสดงตำแหน่งสถานีเรดาร์ทั้ง 5 แห่งบนแผนที่", value=True)
 
-if "สถานีหลัก" in operation_source:
-    active_radar = f"สถานีหลัก: กรมอุตุนิยมวิทยา — สถานีเรดาร์{selected_primary}"
-    refresh_seconds = 900  # 15 นาที
-    refresh_label = "15 นาที"
-    step_minutes = 15
-    is_backup_active = False
-else:
-    active_radar = f"สถานีสำรอง: สถานีเรดาร์ฝนหลวง{selected_backup}"
-    refresh_seconds = 360  # 6 นาที
-    refresh_label = "6 นาที"
-    step_minutes = 6
-    is_backup_active = True
-
 # ==============================================================================
-# 3. เตรียมข้อมูลตามโหมดที่เลือก
+# ส่วนที่ 3: เตรียมข้อมูลตามโหมดที่เลือก
 # ==============================================================================
 radar_image_bytes = None
 radar_fetch_status = ""
 radar_url = ""
+selected_station_label = ""
+image_view_type = "1. ภาพนิ่ง"
 uploaded_radar_file = None
 
-if "Replay" in app_mode:
+if "Live" in app_mode:
+    st.sidebar.markdown("---")
+    st.sidebar.subheader("🌐 ตั้งค่าโหมดเรียลไทม์ 24 ชั่วโมง")
+
+    # แบ่งเป็น 2 ตัวเลือก: 1. ภาพนิ่ง และ 2. ภาพ Loop
+    image_view_type = st.sidebar.radio(
+        "เลือกรูปแบบการแสดงผลภาพเรดาร์:",
+        ["1. ภาพนิ่ง", "2. ภาพ Loop"]
+    )
+
+    if image_view_type == "1. ภาพนิ่ง":
+        selected_station_label = st.sidebar.selectbox(
+            "เลือกสถานีเรดาร์ (ภาพนิ่ง):",
+            list(STATIC_RADAR_URLS.keys())
+        )
+        radar_url = STATIC_RADAR_URLS[selected_station_label]
+    else:
+        selected_station_label = st.sidebar.selectbox(
+            "เลือกสถานีเรดาร์ (ภาพ Loop):",
+            list(LOOP_RADAR_URLS.keys())
+        )
+        radar_url = LOOP_RADAR_URLS[selected_station_label]
+
+    # แสดงลิงก์ที่ถูกเลือกให้อ่านและตรวจสอบได้ชัดเจน
+    st.sidebar.caption(f"ลิงก์ที่ใช้งาน: `{radar_url}`")
+
+    # ตรวจสอบอัตโนมัติว่ากำลังดูสถานีสำรองพิมาย (6 นาที) หรือสถานีหลักกรมอุตุฯ (15 นาที)
+    if "พิมาย" in selected_station_label:
+        is_backup_active = True
+        refresh_seconds = 360   # 6 นาที
+        refresh_label = "6 นาที"
+        active_radar = f"สถานีสำรอง: {selected_station_label} (อัปเดตทุก 6 นาที)"
+    else:
+        is_backup_active = False
+        refresh_seconds = 900   # 15 นาที
+        refresh_label = "15 นาที"
+        active_radar = f"สถานีหลัก: กรมอุตุนิยมวิทยา — {selected_station_label} (อัปเดตทุก 15 นาที)"
+
+    uploaded_radar_file = st.sidebar.file_uploader(
+        "หรืออัปโหลดภาพเรดาร์จากเครื่อง (.png / .jpg / .gif):",
+        type=["png", "jpg", "jpeg", "gif"]
+    )
+
+    auto_refresh = st.sidebar.checkbox(
+        f"เปิดอัปเดตหน้าจออัตโนมัติทุก {refresh_label} (24-Hr Mode)",
+        value=False
+    )
+    if st.sidebar.button("🔄 ดึงข้อมูลล่าสุดเดี๋ยวนี้"):
+        st.rerun()
+
+    now_utc = datetime.now(timezone.utc)
+    obs_time_str = now_utc.strftime("%Y-%m-%d %H:%M UTC (เรียลไทม์)")
+    base_dt = now_utc
+
+    if uploaded_radar_file is not None:
+        radar_image_bytes = uploaded_radar_file.read()
+        radar_fetch_status = "OK_UPLOAD"
+    elif radar_url.lower().endswith(".php"):
+        radar_fetch_status = "PHP_EMBED"
+    else:
+        radar_image_bytes, radar_fetch_status = fetch_radar_image_bytes(radar_url)
+
+    has_rain_cell = False
+    cell_x, cell_y, cell_r_km, max_dbz, speed_kmh, direction_deg = 0.0, 0.0, 0.0, 0, 0.0, 0.0
+
+else:
     st.sidebar.markdown("---")
     st.sidebar.subheader("⏪ ควบคุมเวลาเหตุการณ์จำลอง")
-    st.sidebar.caption(f"รอบเวลาจำลองตามแหล่งข้อมูลที่เลือก: ทุก ๆ {step_minutes} นาที")
+    replay_source = st.sidebar.radio(
+        "เลือกชุดข้อมูลจำลองตามรอบเวลาสถานี:",
+        ["สถานีหลัก: กรมอุตุนิยมวิทยา (รอบ 15 นาที)", "สถานีสำรอง: เรดาร์ฝนหลวงพิมาย (รอบ 6 นาที)"]
+    )
+    if "พิมาย" in replay_source:
+        is_backup_active = True
+        step_minutes = 6
+        selected_station_label = "5. ภาพเรดาร์พิมาย (กรมฝนหลวง)"
+        active_radar = "สถานีสำรอง: เรดาร์ฝนหลวงพิมาย (จำลองรอบ 6 นาที)"
+    else:
+        is_backup_active = False
+        step_minutes = 15
+        selected_station_label = "1. ภาพเรดาร์ขอนแก่น"
+        active_radar = "สถานีหลัก: กรมอุตุนิยมวิทยา (จำลองรอบ 15 นาที)"
 
     simulated_frames = [
         {"offset_min": 0 * step_minutes, "x": -26.0, "y": -20.0, "r_km": 4.5, "dbz": 32, "speed": 30.0, "dir": 52.0},
@@ -199,42 +247,8 @@ if "Replay" in app_mode:
     obs_time_str = f"{base_dt.strftime('%H:%M UTC')} (ข้อมูลจำลอง - รอบ {step_minutes} นาที)"
     has_rain_cell = True
 
-else:
-    st.sidebar.markdown("---")
-    st.sidebar.subheader("🌐 ตั้งค่าโหมดเรียลไทม์ 24 ชั่วโมง")
-    radar_url = st.sidebar.text_input(
-        f"วางลิงก์ภาพเรดาร์โดยตรง ({refresh_label}):",
-        value="",
-        placeholder="เช่น https://.../radar_latest.png"
-    )
-    uploaded_radar_file = st.sidebar.file_uploader(
-        "หรืออัปโหลดภาพเรดาร์จากเครื่อง (.png / .jpg):",
-        type=["png", "jpg", "jpeg", "gif"]
-    )
-    auto_refresh = st.sidebar.checkbox(
-        f"เปิดอัปเดตหน้าจออัตโนมัติทุก {refresh_label} (24-Hr Mode)",
-        value=False
-    )
-    if st.sidebar.button("🔄 ดึงข้อมูลล่าสุดเดี๋ยวนี้"):
-        st.rerun()
-
-    now_utc = datetime.now(timezone.utc)
-    obs_time_str = now_utc.strftime("%Y-%m-%d %H:%M UTC (เรียลไทม์)")
-    base_dt = now_utc
-
-    if uploaded_radar_file is not None:
-        radar_image_bytes = uploaded_radar_file.read()
-        radar_fetch_status = "OK_UPLOAD"
-    elif radar_url.strip() != "":
-        radar_image_bytes, radar_fetch_status = fetch_radar_image_bytes(radar_url)
-    else:
-        radar_fetch_status = "EMPTY"
-
-    has_rain_cell = False
-    cell_x, cell_y, cell_r_km, max_dbz, speed_kmh, direction_deg = 0.0, 0.0, 0.0, 0, 0.0, 0.0
-
 # ==============================================================================
-# 4. ส่วนแสดงผลหลัก: หัวข้อ สถานะโครงข่ายเรดาร์ และแถบแจ้งเตือน
+# ส่วนที่ 4: ส่วนแสดงผลหลัก สถานะโครงข่ายเรดาร์ และแถบแจ้งเตือน
 # ==============================================================================
 st.title("🌧️ ระบบติดตามและคาดการณ์กลุ่มฝนบริเวณท่าอากาศยานนครราชสีมา (VTUQ)")
 st.caption(f"กำลังแสดงผลจาก: **{active_radar}** | เวลาข้อมูล: **{obs_time_str}**")
@@ -242,15 +256,15 @@ st.caption(f"กำลังแสดงผลจาก: **{active_radar}** | �
 net_col1, net_col2 = st.columns(2)
 with net_col1:
     if not is_backup_active:
-        st.info(f"📡 **สถานีหลัก (กำลังใช้งาน):** กรมอุตุนิยมวิทยา 15 นาที — **{selected_primary}**")
+        st.info(f"📡 **สถานีหลัก (กำลังใช้งาน):** กรมอุตุนิยมวิทยา 15 นาที — **{selected_station_label}**")
     else:
-        st.warning("📡 **สถานีหลัก (พักการใช้งาน/ขัดข้อง):** กรมอุตุนิยมวิทยา 15 นาที (ขอนแก่น / สุรินทร์ / ชัยนาท / นครนายก)")
+        st.warning("📡 **สถานีหลัก (สแตนด์บาย):** กรมอุตุนิยมวิทยา 15 นาที (ขอนแก่น / สุรินทร์ / นครนายก / ชัยนาท)")
 
 with net_col2:
     if is_backup_active:
-        st.success(f"🛰️ **สถานีเรดาร์สำรอง (กำลังใช้งาน):** **{selected_backup}**")
+        st.success("🛰️ **สถานีเรดาร์สำรอง (กำลังใช้งาน):** **พิมาย กรมฝนหลวงฯ (อัปเดตทุก 6 นาที)**")
     else:
-        st.info(f"🛰️ **สถานีเรดาร์สำรอง (พร้อมสแตนด์บาย):** **{selected_backup}**")
+        st.info("🛰️ **สถานีเรดาร์สำรอง (พร้อมสแตนด์บาย):** **พิมาย กรมฝนหลวงฯ (อัปเดตทุก 6 นาที)**")
 
 if has_rain_cell:
     impact = calculate_vtuq_impact(cell_x, cell_y, cell_r_km, speed_kmh, direction_deg, base_dt)
@@ -268,7 +282,7 @@ if has_rain_cell:
     if impact["in_8km"] and max_dbz >= 45:
         st.error(f"🚨 **ระดับเตือนภัยรุนแรง (SEVERE ALERT - เขต 8 กม.):** ตรวจพบกลุ่มฝนความเข้มสูง ({max_dbz} dBZ) ภายในรัศมี 8 กิโลเมตรรอบ VTUQ")
     elif impact["in_8km"]:
-        st.error(f"🔴 **ระดับเตือนภัย (WARNING - เขต 8 กม.):** กลุ่มฝนเคลื่อนเข้าสู่พื้นที่เฝ้าระวังชั้นในรัศมี 8 กิโลเมตรรอบท่าอากาศยานนครราชสีมาแล้ว")
+        st.error("🔴 **ระดับเตือนภัย (WARNING - เขต 8 กม.):** กลุ่มฝนเคลื่อนเข้าสู่พื้นที่เฝ้าระวังชั้นในรัศมี 8 กิโลเมตรรอบท่าอากาศยานนครราชสีมาแล้ว")
     elif impact["in_16km"]:
         st.warning(f"🟡 **ระดับเฝ้าระวัง (ADVISORY - เขต 16 กม.):** กลุ่มฝนเคลื่อนเข้าสู่พื้นที่ใกล้เคียงสนามบิน (Vicinity: 8–16 กม.) คาดว่าจะเข้าสู่เขต 8 กม. เวลา {impact['eta_8_str']}")
     else:
@@ -283,7 +297,7 @@ else:
     st.success("🟢 **สถานะปกติ (NORMAL):** ไม่พบกลุ่มฝนที่มีค่าการสะท้อนกลับตั้งแต่ 20 dBZ ขึ้นไปในรัศมีเฝ้าระวัง 16 กิโลเมตรรอบท่าอากาศยานนครราชสีมา (VTUQ)")
 
 # ==============================================================================
-# 5. สร้างแผนที่เชิงโต้ตอบ Folium (ใช้ OpenStreetMap ฟรี ไม่ติด API KEY REQUIRED)
+# ส่วนที่ 5: สร้างแผนที่เชิงโต้ตอบ Folium (OpenStreetMap)
 # ==============================================================================
 m = folium.Map(location=[VTUQ_LAT, VTUQ_LON], zoom_start=9, tiles="OpenStreetMap")
 
@@ -365,42 +379,42 @@ if has_rain_cell:
     ).add_to(m)
 
 # ==============================================================================
-# 6. ส่วนแสดงผลหน้าจอ: แสดงภาพเรดาร์โดยตรงคู่กับแผนที่เฝ้าระวัง VTUQ
+# ส่วนที่ 6: แสดงภาพเรดาร์ (ภาพนิ่ง / ภาพ Loop) คู่กับแผนที่เฝ้าระวัง VTUQ
 # ==============================================================================
 if "Live" in app_mode:
     col_radar, col_map = st.columns([1, 1])
 
     with col_radar:
-        st.subheader("🖼️ ภาพเรดาร์ตรวจอากาศล่าสุด (Radar Imagery)")
+        st.subheader(f"🖼️ {selected_station_label} ({image_view_type})")
+
         if radar_image_bytes is not None:
             st.image(
                 radar_image_bytes,
-                caption=f"ภาพเรดาร์จาก: {active_radar}",
+                caption=f"{selected_station_label} | {radar_url}",
                 use_container_width=True
             )
-        elif radar_fetch_status == "EMPTY":
-            st.info(
-                "👈 **ยังไม่ได้ระบุลิงก์ภาพเรดาร์:** กรุณานำลิงก์ไฟล์ภาพเรดาร์โดยตรง (`.png` / `.jpg` / `.gif`) "
-                "มาวางในช่อง **'วางลิงก์ภาพเรดาร์โดยตรง'** ที่แถบเมนูด้านซ้าย หรืออัปโหลดไฟล์ภาพจากเครื่อง"
-            )
+        elif radar_fetch_status == "PHP_EMBED":
+            components.iframe(radar_url, height=560, scrolling=True)
+            st.link_button("🔗 เปิดหน้าภาพ Loop ขอนแก่นเต็มจอในแท็บใหม่", radar_url)
         else:
-            st.warning(f"⚠️ {radar_fetch_status}")
-            st.caption("กำลังพยายามแสดงผลภาพผ่านเบราว์เซอร์ของคุณโดยตรง (Browser Direct Render):")
+            # กรณีเซิร์ฟเวอร์คลาวด์ถูกไฟร์วอลล์บล็อก ให้เบราว์เซอร์ของผู้ใช้ดึงภาพจากลิงก์โดยตรง
             st.markdown(
                 f'<img src="{radar_url}" style="width:100%; border-radius:8px; border:1px solid #ccc;" '
-                f'alt="หากภาพไม่ขึ้น แสดงว่า URL นี้ไม่ใช่ลิงก์ไฟล์ภาพโดยตรง" />',
+                f'alt="{selected_station_label}" />',
                 unsafe_allow_html=True
             )
+            st.caption(f"แหล่งข้อมูล: {radar_url}")
+            st.link_button("🔗 เปิดภาพต้นฉบับในแท็บใหม่", radar_url)
 
     with col_map:
         st.subheader("🗺️ แผนที่ขอบเขตเฝ้าระวัง VTUQ (8 กม. / 16 กม.)")
-        st_folium(m, width=None, height=500, returned_objects=[])
+        st_folium(m, width=None, height=540, returned_objects=[])
 else:
     st.subheader("🗺️ แผนที่จำลองการเคลื่อนที่ของกลุ่มฝนรอบ VTUQ (8 กม. / 16 กม.)")
     st_folium(m, width=None, height=520, returned_objects=[])
 
 # ==============================================================================
-# 7. ระบบอัปเดตอัตโนมัติตามรอบเวลาของสถานีที่ใช้งานอยู่ (15 นาที หรือ 6 นาที)
+# ส่วนที่ 7: ระบบอัปเดตอัตโนมัติตามรอบเวลาของสถานีที่ใช้งานอยู่ (15 นาที หรือ 6 นาที)
 # ==============================================================================
 if "Live" in app_mode and auto_refresh:
     st.info(f"🔄 ระบบกำลังเปิดโหมดเฝ้าระวังอัตโนมัติ 24 ชั่วโมง (อัปเดตทุก {refresh_label} ตามรอบข้อมูลปัจจุบัน)")
