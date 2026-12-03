@@ -1,5 +1,5 @@
 # app.py: แอปพลิเคชันติดตามและคาดการณ์กลุ่มฝนบริเวณท่าอากาศยานนครราชสีมา (VTUQ)
-# อัปเดต: ซ้อนทับภาพเรดาร์ทั้ง 5 สถานี (ภาพนิ่ง / ภาพ Loop) ลงบนแผนที่ขอบเขตเฝ้าระวัง VTUQ (8 กม. / 16 กม.)
+# อัปเดต: วาดพิกัดท่าอากาศยานนครราชสีมา (VTUQ) และวงรัศมี 8, 16, 32, 64 กม. ลงบนภาพเรดาร์โดยตรง
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -13,9 +13,8 @@ import requests
 import urllib3
 from datetime import datetime, timezone, timedelta
 
-# ตรวจสอบไลบรารีประมวลผลภาพสำหรับตัดพื้นหลังสีดำให้โปร่งใส
 try:
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageFont, ImageSequence
     import numpy as np
     HAS_IMAGE_TOOLS = True
 except ImportError:
@@ -27,7 +26,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # ส่วนที่ 1: ตั้งค่าหน้าจอและฐานข้อมูลพิกัด VTUQ เชื่อมโยงกับสถานีเรดาร์ทั้ง 5 แห่ง
 # ==============================================================================
 st.set_page_config(
-    page_title="VTUQ Radar Map Overlay & Nowcast",
+    page_title="VTUQ Radar Overlay & Airport Range Rings",
     page_icon="🌧️",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -37,7 +36,7 @@ st.set_page_config(
 VTUQ_LAT = 14.94944
 VTUQ_LON = 102.31306
 
-# ฐานข้อมูลพิกัดและข้อมูลเชื่อมโยงของสถานีเรดาร์ทั้ง 5 แห่ง (รัศมีภาพ 240 กม.)
+# ฐานข้อมูลพิกัดและลิงก์ของสถานีเรดาร์ทั้ง 5 แห่ง (รัศมีภาพ 240 กม.)
 RADAR_STATIONS_META = {
     "ขอนแก่น": {
         "full_name": "สถานีเรดาร์ขอนแก่น (กรมอุตุนิยมวิทยา - 15 นาที)",
@@ -45,7 +44,6 @@ RADAR_STATIONS_META = {
         "lat": 16.4625,
         "lon": 102.7858,
         "range_km": 240.0,
-        "color": "blue",
         "static_url": "https://weather.tmd.go.th/kkn/kkn240_HQ_latest.jpg",
         "loop_url": "https://weather.tmd.go.th/kkn240_HQ_Loop_edit2.php",
         "overlay_loop_url": "https://weather.tmd.go.th/kkn/kkn240_HQ_latest.jpg"
@@ -56,7 +54,6 @@ RADAR_STATIONS_META = {
         "lat": 14.8878,
         "lon": 103.4936,
         "range_km": 240.0,
-        "color": "blue",
         "static_url": "https://weather.tmd.go.th/srn/srn240_HQ_latest.jpg",
         "loop_url": "https://weather.tmd.go.th/srn/srnHQloop.gif",
         "overlay_loop_url": "https://weather.tmd.go.th/srn/srnHQloop.gif"
@@ -67,7 +64,6 @@ RADAR_STATIONS_META = {
         "lat": 14.3650,
         "lon": 101.3710,
         "range_km": 240.0,
-        "color": "blue",
         "static_url": "https://weather.tmd.go.th/kkw/kkw240_HQ_latest.jpg",
         "loop_url": "https://weather.tmd.go.th/kkw/kkwHQLoop.gif",
         "overlay_loop_url": "https://weather.tmd.go.th/kkw/kkwHQLoop.gif"
@@ -78,7 +74,6 @@ RADAR_STATIONS_META = {
         "lat": 15.1567,
         "lon": 100.1914,
         "range_km": 240.0,
-        "color": "blue",
         "static_url": "https://weather.tmd.go.th/chn/chn240_HQ_latest.jpg",
         "loop_url": "https://weather.tmd.go.th/chn/chnHQloop.gif",
         "overlay_loop_url": "https://weather.tmd.go.th/chn/chnHQloop.gif"
@@ -89,7 +84,6 @@ RADAR_STATIONS_META = {
         "lat": 15.1820,
         "lon": 102.4980,
         "range_km": 240.0,
-        "color": "green",
         "static_url": "https://weather.tmd.go.th/pmi/pmi240_latest.png",
         "loop_url": "https://weather.tmd.go.th/pmi/pmi240_latest.png",
         "overlay_loop_url": "https://weather.tmd.go.th/pmi/pmi240_latest.png"
@@ -97,7 +91,7 @@ RADAR_STATIONS_META = {
 }
 
 # ==============================================================================
-# ส่วนที่ 2: ฟังก์ชันคำนวณพิกัดภูมิศาสตร์ ระยะทาง มุมทิศทาง และการซ้อนทับภาพเรดาร์
+# ส่วนที่ 2: ฟังก์ชันคำนวณพิกัดและวาดหมุด VTUQ + วงรัศมี 8, 16, 32, 64 กม. ลงบนภาพเรดาร์
 # ==============================================================================
 def calculate_distance_and_bearing(lat1, lon1, lat2, lon2):
     """คำนวณระยะทาง (กม.) และมุม Azimuth (องศา) จากจุดที่ 1 ไปยังจุดที่ 2"""
@@ -108,67 +102,179 @@ def calculate_distance_and_bearing(lat1, lon1, lat2, lon2):
     bearing_deg = (math.degrees(math.atan2(dx_km, dy_km)) + 360.0) % 360.0
     return dist_km, bearing_deg
 
-def compute_radar_overlay_bounds(radar_lat, radar_lon, effective_range_km, shift_ns_km=0.0, shift_ew_km=0.0):
-    """คำนวณขอบเขต [[lat_min, lon_min], [lat_max, lon_max]] สำหรับวางภาพเรดาร์บนแผนที่ Folium"""
-    center_lat = radar_lat + (shift_ns_km / 111.32)
-    center_lon = radar_lon + (shift_ew_km / (111.32 * math.cos(math.radians(radar_lat))))
+def draw_text_with_outline(draw, pos, text, fill_color, font):
+    """วาดข้อความพร้อมขอบเงาสีดำ เพื่อให้อ่านตัวเลขระยะรัศมีได้ชัดเจนบนทุกสีฝน"""
+    x, y = pos
+    for ox, oy in [(-1, -1), (1, -1), (-1, 1), (1, 1), (0, 1), (1, 0)]:
+        draw.text((x + ox, y + oy), text, fill=(0, 0, 0, 255), font=font)
+    draw.text((x, y), text, fill=fill_color, font=font)
 
-    lat_offset = effective_range_km / 111.32
-    lon_offset = effective_range_km / (111.32 * math.cos(math.radians(center_lat)))
+def draw_dashed_circle(draw, cx, cy, r_px, color, width=2, dash_deg=6, gap_deg=4):
+    """วาดวงกลมเส้นประลงบนภาพด้วย Pillow"""
+    if r_px <= 2:
+        return
+    bbox = [cx - r_px, cy - r_px, cx + r_px, cy + r_px]
+    angle = 0
+    while angle < 360:
+        draw.arc(bbox, start=angle, end=min(360, angle + dash_deg), fill=color, width=width)
+        angle += (dash_deg + gap_deg)
 
-    south_lat = center_lat - lat_offset
-    north_lat = center_lat + lat_offset
-    west_lon = center_lon - lon_offset
-    east_lon = center_lon + lon_offset
-    return [[south_lat, west_lon], [north_lat, east_lon]]
+def annotate_vtuq_on_radar_frame(pil_img, radar_lat, radar_lon, range_km,
+                                 cx_pct, cy_pct, r240_pct, show_cal_240=True):
+    """วาดตำแหน่ง VTUQ และวงรัศมี 8, 16, 32, 64 กม. ลงบนภาพเรดาร์ 1 เฟรม"""
+    frame = pil_img.convert("RGBA")
+    w, h = frame.size
+    draw = ImageDraw.Draw(frame, "RGBA")
+    font = ImageFont.load_default()
 
-def offset_km_to_latlon(dx_km, dy_km):
-    lat = VTUQ_LAT + (dy_km / 111.32)
-    lon = VTUQ_LON + (dx_km / (111.32 * math.cos(math.radians(VTUQ_LAT))))
-    return lat, lon
+    # 1. พิกัดศูนย์กลางจานสายอากาศเรดาร์และมาตราส่วนพิกเซลต่อกิโลเมตร
+    radar_cx = w * (cx_pct / 100.0)
+    radar_cy = h * (cy_pct / 100.0)
+    r_max_px = h * (r240_pct / 100.0)
+    px_per_km = r_max_px / range_km
 
-def fetch_and_prepare_overlay_image(url, transparent_bg=True, crop_margins=(0.0, 0.0, 0.0, 0.0)):
-    """ดึงภาพเรดาร์และตัดพื้นหลังสีดำให้โปร่งใส (RGBA Base64) เพื่อไม่ให้บังแผนที่ VTUQ"""
+    # (ทางเลือก) วาดเส้นอ้างอิงวงขอบนอก 240 กม. ของเรดาร์เพื่อช่วยปรับจูนให้ตรงขอบวงจริง
+    if show_cal_240:
+        draw_dashed_circle(
+            draw, radar_cx, radar_cy, r_max_px,
+            color=(180, 180, 180, 170), width=1, dash_deg=4, gap_deg=6
+        )
+
+    # 2. คำนวณตำแหน่งพิกเซลของท่าอากาศยานนครราชสีมา (VTUQ) เทียบกับสถานีเรดาร์
+    mean_lat_rad = math.radians((radar_lat + VTUQ_LAT) / 2.0)
+    dx_km = (VTUQ_LON - radar_lon) * 111.32 * math.cos(mean_lat_rad)
+    dy_km = (VTUQ_LAT - radar_lat) * 111.32
+
+    vtuq_x = radar_cx + (dx_km * px_per_km)
+    vtuq_y = radar_cy - (dy_km * px_per_km)  # แกน Y ภาพเรียงจากบนลงล่าง
+
+    # 3. วาดวงกลมรัศมี 8, 16, 32 และ 64 กิโลเมตร รอบ VTUQ
+    rings_spec = [
+        {"km": 8,  "color": (255, 45, 45, 255),   "width": 2, "dashed": False, "label": "8 km"},
+        {"km": 16, "color": (255, 175, 0, 255),   "width": 2, "dashed": True,  "label": "16 km"},
+        {"km": 32, "color": (0, 230, 255, 245),   "width": 2, "dashed": True,  "label": "32 km"},
+        {"km": 64, "color": (255, 255, 255, 235), "width": 2, "dashed": True,  "label": "64 km"},
+    ]
+
+    for ring in rings_spec:
+        r_px = ring["km"] * px_per_km
+        if ring["dashed"]:
+            draw_dashed_circle(draw, vtuq_x, vtuq_y, r_px, color=ring["color"], width=ring["width"])
+        else:
+            draw.ellipse(
+                [vtuq_x - r_px, vtuq_y - r_px, vtuq_x + r_px, vtuq_y + r_px],
+                outline=ring["color"], width=ring["width"]
+            )
+        # วางป้ายตัวเลขระยะรัศมีที่ด้านบนสุดของวงกลมแต่ละวง
+        label_x = vtuq_x - 14
+        label_y = vtuq_y - r_px - 12
+        if 0 <= label_x < w - 30 and 0 <= label_y < h - 15:
+            draw_text_with_outline(draw, (label_x, label_y), ring["label"], ring["color"], font)
+
+    # 4. วาดสัญลักษณ์หมุดสนามบิน VTUQ (สามเหลี่ยมสีแดงขอบขาว + กากบาท + ชื่อ VTUQ)
+    tri_size = 7
+    triangle_pts = [
+        (vtuq_x, vtuq_y - tri_size),
+        (vtuq_x - tri_size, vtuq_y + tri_size),
+        (vtuq_x + tri_size, vtuq_y + tri_size)
+    ]
+    draw.polygon(triangle_pts, fill=(255, 30, 30, 255), outline=(255, 255, 255, 255))
+    draw_text_with_outline(
+        draw, (vtuq_x + 10, vtuq_y - 6),
+        "VTUQ", (255, 255, 100, 255), font
+    )
+
+    return frame
+
+def fetch_and_annotate_radar_image(url, st_meta, cx_pct, cy_pct, r240_pct, show_cal_240=True):
+    """ดึงภาพเรดาร์จาก URL และวาดพิกัด VTUQ + วงรัศมี 8, 16, 32, 64 กม. ลงบนภาพ (รองรับทั้งภาพนิ่งและ GIF)"""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
     }
     try:
-        resp = requests.get(url.strip(), headers=headers, timeout=12, verify=False)
+        resp = requests.get(url.strip(), headers=headers, timeout=15, verify=False)
         if resp.status_code != 200:
-            return url, None, f"HTTP_{resp.status_code}"
+            return None, f"HTTP_{resp.status_code}"
 
         raw_bytes = resp.content
-        if not transparent_bg or not HAS_IMAGE_TOOLS or url.lower().endswith(".gif"):
-            return url, raw_bytes, "DIRECT_OK"
+        if not HAS_IMAGE_TOOLS:
+            return raw_bytes, "RAW_ONLY"
 
-        # แปลงเป็น RGBA และตัดขอบภาพ (ซ้าย, บน, ขวา, ล่าง) ตามสัดส่วนที่ปรับจูน
-        img = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
-        w, h = img.size
-        left = int(w * crop_margins[0])
-        top = int(h * crop_margins[1])
-        right = int(w * (1.0 - crop_margins[2]))
-        bottom = int(h * (1.0 - crop_margins[3]))
-        if right > left + 20 and bottom > top + 20:
-            img = img.crop((left, top, right, bottom))
+        img = Image.open(io.BytesIO(raw_bytes))
 
-        arr = np.array(img)
-        r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+        # กรณีเป็นภาพเคลื่อนไหว GIF Loop: วาดพิกัด VTUQ และวงรัศมีลงบนทุกเฟรม
+        if getattr(img, "is_animated", False) and img.n_frames > 1:
+            annotated_frames = []
+            durations = []
+            for frame in ImageSequence.Iterator(img):
+                dur = frame.info.get("duration", 500)
+                durations.append(dur)
+                drawn = annotate_vtuq_on_radar_frame(
+                    frame, st_meta["lat"], st_meta["lon"], st_meta["range_km"],
+                    cx_pct, cy_pct, r240_pct, show_cal_240
+                ).convert("RGB")
+                annotated_frames.append(drawn)
 
-        # ตัดพื้นหลังสีดำ/เทาเข้ม (R, G, B ต่ำกว่า 38) ให้โปร่งใส (Alpha = 0)
-        dark_bg_mask = (r < 38) & (g < 38) & (b < 38)
-        arr[dark_bg_mask, 3] = 0
+            out_buf = io.BytesIO()
+            annotated_frames[0].save(
+                out_buf,
+                format="GIF",
+                save_all=True,
+                append_images=annotated_frames[1:],
+                duration=durations,
+                loop=0
+            )
+            return out_buf.getvalue(), "ANNOTATED_GIF"
 
-        # บันทึกเป็น Base64 PNG เพื่อส่งให้ Folium ImageOverlay แสดงผลทันที
-        out_img = Image.fromarray(arr, mode="RGBA")
-        buf = io.BytesIO()
-        out_img.save(buf, format="PNG")
-        b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
-        data_uri = f"data:image/png;base64,{b64_str}"
-        return data_uri, raw_bytes, "TRANSPARENT_OK"
+        # กรณีเป็นภาพนิ่ง (JPG / PNG)
+        drawn_single = annotate_vtuq_on_radar_frame(
+            img, st_meta["lat"], st_meta["lon"], st_meta["range_km"],
+            cx_pct, cy_pct, r240_pct, show_cal_240
+        )
+        out_buf = io.BytesIO()
+        drawn_single.save(out_buf, format="PNG")
+        return out_buf.getvalue(), "ANNOTATED_PNG"
 
     except Exception:
-        return url, None, "BROWSER_URL_ONLY"
+        return None, "FETCH_ERROR"
+
+def compute_radar_overlay_bounds(radar_lat, radar_lon, effective_range_km, shift_ns_km=0.0, shift_ew_km=0.0):
+    center_lat = radar_lat + (shift_ns_km / 111.32)
+    center_lon = radar_lon + (shift_ew_km / (111.32 * math.cos(math.radians(radar_lat))))
+    lat_offset = effective_range_km / 111.32
+    lon_offset = effective_range_km / (111.32 * math.cos(math.radians(center_lat)))
+    return [[center_lat - lat_offset, center_lon - lon_offset], [center_lat + lat_offset, center_lon + lon_offset]]
+
+def prepare_map_overlay_transparent(raw_bytes, crop_right_pct=14):
+    """ตัดพื้นหลังสีดำของภาพเรดาร์ออกให้โปร่งใสสำหรับวางซ้อนทับบนแผนที่ Folium"""
+    if raw_bytes is None or not HAS_IMAGE_TOOLS:
+        return None
+    try:
+        img = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+        if getattr(img, "is_animated", False):
+            # หากเป็น GIF ให้ใช้ Base64 โดยตรงเพื่อรักษาภาพเคลื่อนไหว
+            b64 = base64.b64encode(raw_bytes).decode("utf-8")
+            return f"data:image/gif;base64,{b64}"
+
+        w, h = img.size
+        right = int(w * (1.0 - crop_right_pct / 100.0))
+        if right > 50:
+            img = img.crop((0, 0, right, h))
+        arr = np.array(img)
+        dark_mask = (arr[:, :, 0] < 38) & (arr[:, :, 1] < 38) & (arr[:, :, 2] < 38)
+        arr[dark_mask, 3] = 0
+        out_buf = io.BytesIO()
+        Image.fromarray(arr, mode="RGBA").save(out_buf, format="PNG")
+        b64 = base64.b64encode(out_buf.getvalue()).decode("utf-8")
+        return f"data:image/png;base64,{b64}"
+    except Exception:
+        return None
+
+def offset_km_to_latlon(dx_km, dy_km):
+    lat = VTUQ_LAT + (dy_km / 111.32)
+    lon = VTUQ_LON + (dx_km / (111.32 * math.cos(math.radians(VTUQ_LAT))))
+    return lat, lon
 
 def calculate_vtuq_impact(x_km, y_km, radius_cell_km, speed_kmh, direction_deg, current_dt):
     dist_center = math.sqrt(x_km**2 + y_km**2)
@@ -219,24 +325,26 @@ app_mode = st.sidebar.radio(
 )
 
 show_radar_markers = st.sidebar.checkbox("แสดงหมุดและเส้นเชื่อมโยงสถานีเรดาร์ทั้ง 5 แห่ง", value=True)
+show_outer_rings_map = st.sidebar.checkbox("แสดงวงรัศมี 32 กม. และ 64 กม. บนแผนที่ด้วย", value=True)
 map_zoom = st.sidebar.slider("ระดับการซูมแผนที่รอบ VTUQ:", min_value=7, max_value=11, value=8)
 
-# ตัวแปรควบคุมหลัก
 selected_station_key = "พิมาย"
 image_view_type = "1. ภาพนิ่ง"
 overlay_mode = "ซ้อนทับเฉพาะสถานีที่เลือก"
 overlay_opacity = 0.65
-transparent_bg = True
 effective_range_km = 265.0
+crop_right_pct = 14
 shift_ns_km = 0.0
 shift_ew_km = 0.0
-crop_margins = (0.0, 0.0, 0.14, 0.0)  # ค่าเริ่มต้นตัดแถบสเกลสีด้านขวาของภาพเรดาร์ TMD ออก
-show_side_preview = True
+cx_pct = 42.5
+cy_pct = 50.0
+r240_pct = 46.5
+show_cal_240 = True
 auto_refresh = False
 
 if "Live" in app_mode:
     st.sidebar.markdown("---")
-    st.sidebar.subheader("🌐 ตั้งค่าภาพเรดาร์และการซ้อนทับแผนที่")
+    st.sidebar.subheader("🌐 ตั้งค่าภาพเรดาร์และการซ้อนทับ")
 
     image_view_type = st.sidebar.radio(
         "1) รูปแบบภาพเรดาร์:",
@@ -251,43 +359,35 @@ if "Live" in app_mode:
         "5. เรดาร์พิมาย กรมฝนหลวง (6 นาที)": "พิมาย",
     }
     if image_view_type == "2. ภาพ Loop":
-        # ภาพ Loop มี 4 สถานีหลักตามรายการ
         loop_options = {k: v for k, v in station_options.items() if v != "พิมาย"}
-        chosen_label = st.sidebar.selectbox("2) เลือกสถานีเรดาร์ (ภาพ Loop):", list(loop_options.keys()))
+        chosen_label = st.sidebar.selectbox("2) เลือกสถานีเรดาร์ (ภาพ Loop):", list(loop_options.keys()), index=1)
         selected_station_key = loop_options[chosen_label]
     else:
         chosen_label = st.sidebar.selectbox("2) เลือกสถานีเรดาร์ (ภาพนิ่ง):", list(station_options.keys()), index=4)
         selected_station_key = station_options[chosen_label]
 
+    # เมนูปรับจูนตำแหน่งจุดศูนย์กลางจานเรดาร์และวง 240 กม. บนภาพเรดาร์ให้ตรงเป๊ะ
+    with st.sidebar.expander("🎯 ปรับจูนพิกัด VTUQ บนภาพเรดาร์ (Image Calibration)", expanded=True):
+        st.caption("ปรับให้วงเส้นประสีเทา (240 กม.) ตรงกับวงขอบนอกสุดของภาพเรดาร์:")
+        cx_pct = st.slider("จุดศูนย์กลางเรดาร์แนวนอน X (%):", 30.0, 60.0, 42.5, 0.5)
+        cy_pct = st.slider("จุดศูนย์กลางเรดาร์แนวตั้ง Y (%):", 35.0, 65.0, 50.0, 0.5)
+        r240_pct = st.slider("รัศมีวง 240 กม. เทียบความสูงภาพ (%):", 35.0, 55.0, 46.5, 0.5)
+        show_cal_240 = st.checkbox("แสดงวงเทียบ 240 กม. (ช่วยปรับจูน)", value=True)
+
     overlay_mode = st.sidebar.radio(
-        "3) รูปแบบการซ้อนทับบนแผนที่ VTUQ:",
+        "3) รูปแบบการซ้อนทับบนแผนที่ Folium:",
         [
             "ซ้อนทับเฉพาะสถานีที่เลือก",
-            "ซ้อนทับรวมหลายสถานีพร้อมกัน (เลือกได้)",
             "ไม่ซ้อนทับภาพเรดาร์ (ดูเฉพาะแผนที่)"
         ]
     )
+    overlay_opacity = st.sidebar.slider("ความเข้มการซ้อนทับบนแผนที่:", 0.15, 1.0, 0.65, 0.05)
 
-    multi_selected_keys = []
-    if overlay_mode == "ซ้อนทับรวมหลายสถานีพร้อมกัน (เลือกได้)":
-        multi_selected_keys = st.sidebar.multiselect(
-            "เลือกสถานีที่ต้องการซ้อนทับพร้อมกัน:",
-            list(RADAR_STATIONS_META.keys()),
-            default=["พิมาย", "ขอนแก่น", "นครนายก"]
-        )
-
-    overlay_opacity = st.sidebar.slider("ความเข้มของการซ้อนทับ (Opacity):", 0.15, 1.0, 0.65, 0.05)
-    transparent_bg = st.sidebar.checkbox("ตัดพื้นหลังสีดำออกให้โปร่งใส (เห็นแผนที่ด้านล่างชัด)", value=True)
-    show_side_preview = st.sidebar.checkbox("แสดงหน้าต่างภาพเรดาร์ต้นฉบับคู่กันด้านข้าง", value=True)
-
-    # เมนูย่อยสำหรับปรับจูนพิกัดภาพเรดาร์ให้ตรงกับขอบเขตจังหวัดบนแผนที่จริง
-    with st.sidebar.expander("🎯 ปรับจูนพิกัดและขอบภาพเรดาร์ (Calibration)"):
-        st.caption("ปรับค่าด้านล่างเพื่อให้วงเรดาร์และแนวฝนตรงกับพิกัด VTUQ บนแผนที่:")
-        effective_range_km = st.slider("รัศมีขอบภาพรวม (กม.):", 220.0, 320.0, 265.0, 5.0)
+    with st.sidebar.expander("🗺️ ปรับจูนการซ้อนทับบนแผนที่ Folium"):
+        effective_range_km = st.slider("รัศมีขอบภาพบนแผนที่ (กม.):", 220.0, 320.0, 265.0, 5.0)
         crop_right_pct = st.slider("ตัดแถบสเกลสีด้านขวาออก (%):", 0, 25, 14, 1)
         shift_ns_km = st.slider("เลื่อนเหนือ (+) / ใต้ (-) [กม.]:", -30.0, 30.0, 0.0, 1.0)
         shift_ew_km = st.slider("เลื่อนตะวันออก (+) / ตก (-) [กม.]:", -30.0, 30.0, 0.0, 1.0)
-        crop_margins = (0.0, 0.0, crop_right_pct / 100.0, 0.0)
 
     is_backup_active = (selected_station_key == "พิมาย")
     refresh_seconds = 360 if is_backup_active else 900
@@ -337,10 +437,10 @@ else:
 # ==============================================================================
 # ส่วนที่ 4: ส่วนหัวของหน้าจอและแถบสถานะโครงข่ายเรดาร์
 # ==============================================================================
-st.title("🌧️ ระบบซ้อนทับภาพเรดาร์และเฝ้าระวังกลุ่มฝนรอบท่าอากาศยานนครราชสีมา (VTUQ)")
+st.title("🌧️ ระบบเฝ้าระวังกลุ่มฝนบริเวณท่าอากาศยานนครราชสีมา (VTUQ)")
 st.caption(
-    f"ศูนย์กลางแผนที่: **ท่าอากาศยานนครราชสีมา (VTUQ: {VTUQ_LAT:.5f}° N, {VTUQ_LON:.5f}° E)** | "
-    f"เวลาข้อมูล: **{obs_time_str}**"
+    f"พิกัดสนามบิน VTUQ: **{VTUQ_LAT:.5f}° N, {VTUQ_LON:.5f}° E** | "
+    f"วงรัศมีเฝ้าระวัง: **8 กม. / 16 กม. / 32 กม. / 64 กม.** | เวลา: **{obs_time_str}**"
 )
 
 net_col1, net_col2 = st.columns(2)
@@ -367,116 +467,104 @@ if has_rain_cell:
     c4.metric("ระยะเวลาปกคลุมจากเรดาร์", f"{impact['passage_duration_min']:.0f} นาที", f"พ้น 8 กม.: {impact['etd_8_str']}")
 
 # ==============================================================================
-# ส่วนที่ 5: สร้างแผนที่ Folium ศูนย์กลาง VTUQ + ซ้อนทับภาพเรดาร์ + เส้นเชื่อมโยง 5 สถานี
+# ส่วนที่ 5: ดึงภาพเรดาร์ วาดพิกัด VTUQ + รัศมี 8, 16, 32, 64 กม. และสร้างแผนที่ Folium
 # ==============================================================================
+st_meta = RADAR_STATIONS_META[selected_station_key]
+target_url = st_meta["static_url"] if image_view_type == "1. ภาพนิ่ง" else st_meta["loop_url"]
+overlay_url = st_meta["static_url"] if image_view_type == "1. ภาพนิ่ง" else st_meta["overlay_loop_url"]
+
+annotated_radar_bytes = None
+fetch_status = ""
+if "Live" in app_mode:
+    annotated_radar_bytes, fetch_status = fetch_and_annotate_radar_image(
+        overlay_url, st_meta, cx_pct, cy_pct, r240_pct, show_cal_240
+    )
+
+# สร้างแผนที่ Folium ศูนย์กลาง VTUQ
 m = folium.Map(location=[VTUQ_LAT, VTUQ_LON], zoom_start=map_zoom, tiles="OpenStreetMap")
 
-# 5.1 ซ้อนทับชั้นภาพเรดาร์ (Image Overlay) ในโหมดเรียลไทม์ 24 ชั่วโมง
-preview_image_bytes = None
-preview_url = ""
-preview_status = ""
+if "Live" in app_mode and overlay_mode == "ซ้อนทับเฉพาะสถานีที่เลือก":
+    bounds = compute_radar_overlay_bounds(
+        st_meta["lat"], st_meta["lon"], effective_range_km, shift_ns_km, shift_ew_km
+    )
+    map_img_src = prepare_map_overlay_transparent(annotated_radar_bytes, crop_right_pct=crop_right_pct)
+    if map_img_src is None:
+        map_img_src = overlay_url
 
-if "Live" in app_mode and overlay_mode != "ไม่ซ้อนทับภาพเรดาร์ (ดูเฉพาะแผนที่)":
-    stations_to_overlay = [selected_station_key] if overlay_mode == "ซ้อนทับเฉพาะสถานีที่เลือก" else multi_selected_keys
+    folium.raster_layers.ImageOverlay(
+        image=map_img_src,
+        bounds=bounds,
+        opacity=overlay_opacity,
+        interactive=True,
+        cross_origin=False,
+        zindex=2,
+        name=f"เรดาร์{selected_station_key} ({image_view_type})"
+    ).add_to(m)
 
-    for st_key in stations_to_overlay:
-        st_meta = RADAR_STATIONS_META[st_key]
-        target_url = st_meta["static_url"] if image_view_type == "1. ภาพนิ่ง" else st_meta["overlay_loop_url"]
-
-        # ปรับสเกลรัศมีรวมขอบภาพให้ตรงกับตำแหน่งจานสายอากาศของสถานีนั้น
-        station_range = effective_range_km * (st_meta["range_km"] / 240.0)
-        bounds = compute_radar_overlay_bounds(
-            st_meta["lat"], st_meta["lon"], station_range, shift_ns_km, shift_ew_km
-        )
-
-        # ดึงภาพและทำพื้นหลังโปร่งใส (หากเปิดโหมดตัดพื้นหลัง)
-        overlay_img_src, raw_bytes, status = fetch_and_prepare_overlay_image(
-            target_url, transparent_bg=transparent_bg, crop_margins=crop_margins
-        )
-
-        if st_key == selected_station_key:
-            preview_image_bytes = raw_bytes
-            preview_url = st_meta["static_url"] if image_view_type == "1. ภาพนิ่ง" else st_meta["loop_url"]
-            preview_status = status
-
-        # วางชั้นภาพเรดาร์ซ้อนทับลงบนแผนที่ Folium
-        folium.raster_layers.ImageOverlay(
-            image=overlay_img_src,
-            bounds=bounds,
-            opacity=overlay_opacity,
-            interactive=True,
-            cross_origin=False,
-            zindex=2,
-            name=f"เรดาร์{st_key} ({image_view_type})"
-        ).add_to(m)
-
-# 5.2 ปักหมุดศูนย์กลางท่าอากาศยานนครราชสีมา (VTUQ ARP) และวงรัศมีเฝ้าระวัง 8 กม. / 16 กม.
+# ปักหมุด VTUQ บนแผนที่ Folium
 folium.Marker(
     location=[VTUQ_LAT, VTUQ_LON],
-    popup="<b>ท่าอากาศยานนครราชสีมา (VTUQ) — ศูนย์กลางแผนที่</b><br>ARP: 14.94944° N, 102.31306° E",
-    tooltip="ศูนย์กลาง: ท่าอากาศยานนครราชสีมา (VTUQ)",
+    popup="<b>ท่าอากาศยานนครราชสีมา (VTUQ)</b><br>ARP: 14.94944° N, 102.31306° E",
+    tooltip="ท่าอากาศยานนครราชสีมา (VTUQ)",
     icon=folium.Icon(color="red", icon="plane", prefix="fa")
 ).add_to(m)
 
+# วาดวงรัศมี 8 กม. และ 16 กม. บนแผนที่ Folium
 folium.Circle(
-    location=[VTUQ_LAT, VTUQ_LON],
-    radius=8000,
-    color="#d90429",
-    weight=3.0,
-    fill=True,
-    fill_color="#d90429",
-    fill_opacity=0.06,
-    tooltip="พื้นที่เฝ้าระวังชั้นใน รัศมี 8 กม. (At the Aerodrome)"
+    location=[VTUQ_LAT, VTUQ_LON], radius=8000,
+    color="#d90429", weight=2.5, fill=True, fill_color="#d90429", fill_opacity=0.06,
+    tooltip="รัศมี 8 กม. (At the Aerodrome)"
 ).add_to(m)
 
 folium.Circle(
-    location=[VTUQ_LAT, VTUQ_LON],
-    radius=16000,
-    color="#f77f00",
-    weight=2.5,
-    dash_array="8, 6",
-    fill=False,
-    tooltip="พื้นที่เฝ้าระวังชั้นนอก รัศมี 16 กม. (Vicinity Early Warning)"
+    location=[VTUQ_LAT, VTUQ_LON], radius=16000,
+    color="#f77f00", weight=2.0, dash_array="8, 6", fill=False,
+    tooltip="รัศมี 16 กม. (Vicinity Zone)"
 ).add_to(m)
 
-# 5.3 ปักหมุดสถานีเรดาร์ทั้ง 5 แห่ง และลากเส้นเชื่อมโยงระยะทาง-มุมทิศทางเข้าสู่ VTUQ
+# วาดวงรัศมี 32 กม. และ 64 กม. บนแผนที่ Folium (ให้สอดคล้องกับภาพเรดาร์)
+if show_outer_rings_map:
+    folium.Circle(
+        location=[VTUQ_LAT, VTUQ_LON], radius=32000,
+        color="#0096c7", weight=1.8, dash_array="6, 6", fill=False,
+        tooltip="รัศมี 32 กม. (เฝ้าระวังล่วงหน้า ~30-60 นาที)"
+    ).add_to(m)
+
+    folium.Circle(
+        location=[VTUQ_LAT, VTUQ_LON], radius=64000,
+        color="#495057", weight=1.5, dash_array="4, 8", fill=False,
+        tooltip="รัศมี 64 กม. (เฝ้าระวังล่วงหน้า ~1-2 ชั่วโมง)"
+    ).add_to(m)
+
+# ปักหมุดสถานีเรดาร์ทั้ง 5 แห่งและเส้นเชื่อมโยง
 linkage_rows = []
-for st_key, st_meta in RADAR_STATIONS_META.items():
+for st_key, meta in RADAR_STATIONS_META.items():
     dist_km, bearing_from_radar = calculate_distance_and_bearing(
-        st_meta["lat"], st_meta["lon"], VTUQ_LAT, VTUQ_LON
-    )
-    _, bearing_from_vtuq = calculate_distance_and_bearing(
-        VTUQ_LAT, VTUQ_LON, st_meta["lat"], st_meta["lon"]
+        meta["lat"], meta["lon"], VTUQ_LAT, VTUQ_LON
     )
     linkage_rows.append({
         "สถานีเรดาร์": f"เรดาร์{st_key}",
-        "บทบาท": st_meta["role"],
-        "พิกัดสถานี": f"{st_meta['lat']:.4f}° N, {st_meta['lon']:.4f}° E",
+        "บทบาท": meta["role"],
+        "พิกัดสถานี": f"{meta['lat']:.4f}° N, {meta['lon']:.4f}° E",
         "ระยะห่างถึง VTUQ (กม.)": f"{dist_km:.1f}",
-        "ทิศจาก VTUQ ไปเรดาร์": f"{bearing_from_vtuq:.1f}°",
-        "ทิศจากเรดาร์มา VTUQ": f"{bearing_from_radar:.1f}°"
+        "มุมทิศเข้าสู่ VTUQ": f"{bearing_from_radar:.1f}°"
     })
 
     if show_radar_markers:
         is_active_st = (st_key == selected_station_key)
-        # ลากเส้นเชื่อมโยงจากสถานีเรดาร์แต่ละแห่งมายัง VTUQ
         folium.PolyLine(
-            locations=[[st_meta["lat"], st_meta["lon"]], [VTUQ_LAT, VTUQ_LON]],
+            locations=[[meta["lat"], meta["lon"]], [VTUQ_LAT, VTUQ_LON]],
             color="#2b9348" if st_key == "พิมาย" else "#1d3557",
             weight=2.5 if is_active_st else 1.2,
-            opacity=0.85 if is_active_st else 0.45,
+            opacity=0.85 if is_active_st else 0.4,
             dash_array="4, 6",
-            tooltip=f"เชื่อมโยง เรดาร์{st_key} ↔ VTUQ: ระยะ {dist_km:.1f} กม. (ทิศเข้า VTUQ {bearing_from_radar:.1f}°)"
+            tooltip=f"เรดาร์{st_key} ↔ VTUQ: ระยะ {dist_km:.1f} กม."
         ).add_to(m)
 
         folium.Marker(
-            location=[st_meta["lat"], st_meta["lon"]],
-            popup=(
-                f"<b>{st_meta['full_name']}</b><br>"
-                f"พิกัด: {st_meta['lat']:.4f}° N, {st_meta['lon']:.4f}° E<br>"
-                f"ระยะห่างถึง VTUQ: <b>{dist_km:.1f} กม.</b> (มุมทิศ {bearing_from_radar:.1f}°)"
-            ),
-            tooltip=f"{st_meta['full_name']} (ห่าง VTUQ {dist_km:.1f} กม.)",
+            location=[meta["lat"], meta["lon"]],
+            popup=f"<b>{meta['full_name']}</b><br>ห่างจาก VTUQ: {dist_km:.1f} กม.",
+            tooltip=f"{meta['full_name']} (ห่าง VTUQ {dist_km:.1f} กม.)",
             icon=folium.Icon(
                 color="green" if st_key == "พิมาย" else "blue",
                 icon="broadcast-tower" if st_key == "พิมาย" else "wifi",
@@ -484,7 +572,6 @@ for st_key, st_meta in RADAR_STATIONS_META.items():
             )
         ).add_to(m)
 
-# 5.4 แสดงกลุ่มฝนจำลอง (เฉพาะในโหมด Replay)
 if has_rain_cell:
     cell_lat, cell_lon = offset_km_to_latlon(cell_x, cell_y)
     folium.Circle(
@@ -492,34 +579,40 @@ if has_rain_cell:
         color=cell_color, weight=2, fill=True, fill_color=cell_color, fill_opacity=0.45
     ).add_to(m)
 
-# เพิ่มตัวควบคุมเปิด/ปิด Layer บนมุมขวาบนของแผนที่
 folium.LayerControl(collapsed=True).add_to(m)
 
 # ==============================================================================
-# ส่วนที่ 6: จัดวางหน้าจอแสดงผล (แผนที่ซ้อนทับเรดาร์ + ภาพต้นฉบับ + ตารางเชื่อมโยงพิกัด)
+# ส่วนที่ 6: แสดงภาพเรดาร์ (พร้อมพิกัด VTUQ + 8, 16, 32, 64 กม.) คู่กับแผนที่ Folium
 # ==============================================================================
-if "Live" in app_mode and show_side_preview:
-    col_map, col_raw = st.columns([3, 2])
-    with col_map:
-        st.subheader(f"🗺️ แผนที่ซ้อนทับเรดาร์ (ศูนย์กลาง VTUQ) — กำลังซ้อนทับ: เรดาร์{selected_station_key}")
-        st_folium(m, width=None, height=580, returned_objects=[])
-    with col_raw:
-        st.subheader(f"🖼️ ภาพต้นฉบับ: เรดาร์{selected_station_key} ({image_view_type})")
-        if preview_image_bytes is not None:
-            st.image(preview_image_bytes, use_container_width=True)
-        elif preview_url.lower().endswith(".php"):
-            components.iframe(preview_url, height=540, scrolling=True)
+if "Live" in app_mode:
+    col_radar, col_map = st.columns([1, 1])
+
+    with col_radar:
+        st.subheader(f"🖼️ ภาพเรดาร์{selected_station_key} + พิกัด VTUQ (8, 16, 32, 64 กม.)")
+        if annotated_radar_bytes is not None:
+            st.image(
+                annotated_radar_bytes,
+                caption="สัญลักษณ์ ▲ VTUQ | วงกลม: 8 กม. (แดง), 16 กม. (ส้ม), 32 กม. (ฟ้า), 64 กม. (ขาว)",
+                use_container_width=True
+            )
+            if image_view_type == "2. ภาพ Loop" and selected_station_key == "ขอนแก่น":
+                st.caption("หมายเหตุ: ขอนแก่นแบบ Loop ต้นฉบับเป็นหน้าเว็บ (.php) ภาพด้านบนแสดงเฟรมล่าสุดพร้อมวงรัศมี VTUQ")
+        elif target_url.lower().endswith(".php"):
+            components.iframe(target_url, height=540, scrolling=True)
         else:
             st.markdown(
-                f'<img src="{preview_url}" style="width:100%; border-radius:8px; border:1px solid #ccc;" />',
+                f'<img src="{target_url}" style="width:100%; border-radius:8px; border:1px solid #ccc;" />',
                 unsafe_allow_html=True
             )
-        st.link_button("🔗 เปิดภาพเรดาร์ต้นฉบับเต็มจอ", preview_url)
-else:
-    st.subheader("🗺️ แผนที่ซ้อนทับภาพเรดาร์ตรวจอากาศรอบท่าอากาศยานนครราชสีมา (VTUQ)")
-    st_folium(m, width=None, height=620, returned_objects=[])
+        st.link_button("🔗 เปิดภาพต้นฉบับจากกรมอุตุนิยมวิทยา", target_url)
 
-# แสดงตารางเชื่อมโยงพิกัดระหว่าง VTUQ กับเรดาร์ทั้ง 5 แห่ง
+    with col_map:
+        st.subheader("🗺️ แผนที่ซ้อนทับเรดาร์ (ศูนย์กลาง VTUQ: 8, 16, 32, 64 กม.)")
+        st_folium(m, width=None, height=540, returned_objects=[])
+else:
+    st.subheader("🗺️ แผนที่จำลองการเคลื่อนที่ของกลุ่มฝนรอบ VTUQ (8, 16, 32, 64 กม.)")
+    st_folium(m, width=None, height=540, returned_objects=[])
+
 st.markdown("### 📐 ตารางเชื่อมโยงพิกัดท่าอากาศยานนครราชสีมา (VTUQ) กับสถานีเรดาร์ทั้ง 5 แห่ง")
 st.dataframe(linkage_rows, use_container_width=True, hide_index=True)
 
